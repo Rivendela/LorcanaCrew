@@ -9,6 +9,8 @@ import { AvatarBadge } from './AvatarBadge';
 import {
   BarChart2,
   Calendar,
+  ChevronDown,
+  ChevronUp,
   Crown,
   Flame,
   Layers,
@@ -45,6 +47,28 @@ export function MetaStatsView({
     if (leagues.length > 0) return 'all';
     return 'all';
   });
+  const [expandedDecks, setExpandedDecks] = useState<Record<string, boolean>>({});
+  const [hoveredDeckId, setHoveredDeckId] = useState<string | null>(null);
+
+  const handleSeasonChange = (value: string) => {
+    setSeasonFilter(value);
+    setExpandedDecks({});
+    setHoveredDeckId(null);
+  };
+
+  const handleScopeChange = (value: 'all' | 'league' | 'tournaments') => {
+    setScopeFilter(value);
+    setExpandedDecks({});
+    setHoveredDeckId(null);
+  };
+
+  const toggleDeckPilots = (deckId: string) => {
+    setExpandedDecks((prev) => ({
+      ...prev,
+      [deckId]: !prev[deckId],
+    }));
+    setHoveredDeckId(null);
+  };
 
   const selectedLeague = useMemo(
     () => (seasonFilter === 'all' ? null : leagues.find((l) => l.id === seasonFilter) || null),
@@ -154,7 +178,7 @@ export function MetaStatsView({
             <select
               aria-label="Filtrar Meta por temporada"
               value={seasonFilter}
-              onChange={(e) => setSeasonFilter(e.target.value)}
+              onChange={(e) => handleSeasonChange(e.target.value)}
               className="bg-slate-950 border border-amber-500/30 hover:border-amber-500/60 rounded-xl px-3.5 py-2 text-xs font-semibold text-white focus:outline-none focus:border-amber-400 min-h-[40px]"
             >
               <option value="all">Todas las temporadas (Histórico completo)</option>
@@ -292,7 +316,7 @@ export function MetaStatsView({
             </span>
             <button
               type="button"
-              onClick={() => setScopeFilter('all')}
+              onClick={() => handleScopeChange('all')}
               className={`px-3 py-1.5 rounded-lg font-semibold transition-all min-h-[34px] ${
                 scopeFilter === 'all'
                   ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
@@ -303,7 +327,7 @@ export function MetaStatsView({
             </button>
             <button
               type="button"
-              onClick={() => setScopeFilter('league')}
+              onClick={() => handleScopeChange('league')}
               className={`px-3 py-1.5 rounded-lg font-semibold transition-all min-h-[34px] ${
                 scopeFilter === 'league'
                   ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
@@ -314,7 +338,7 @@ export function MetaStatsView({
             </button>
             <button
               type="button"
-              onClick={() => setScopeFilter('tournaments')}
+              onClick={() => handleScopeChange('tournaments')}
               className={`px-3 py-1.5 rounded-lg font-semibold transition-all min-h-[34px] ${
                 scopeFilter === 'tournaments'
                   ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
@@ -421,28 +445,137 @@ export function MetaStatsView({
                       )}
 
                       {/* Pilots (Iluminadores que juegan este deck en el filtro activo) */}
-                      {deck.pilots.length > 0 && (
-                        <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2">
-                          <span className="text-[11px] text-slate-400 shrink-0">Iluminadores:</span>
-                          <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                            {deck.pilots.slice(0, 4).map((p) => (
-                              <span
-                                key={p.id}
-                                title={`${p.name}: ${formatRecord(p.wins, p.losses, p.draws)} (${p.matches} ${p.matches === 1 ? 'partida' : 'partidas'})`}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-semibold text-slate-300"
-                              >
-                                <AvatarBadge avatarId={p.avatar} name={p.name} size="sm" />
-                                <span className="truncate max-w-[85px]">{p.name}</span>
+                      {deck.pilots.length > 0 && (() => {
+                        const isExpanded = !!expandedDecks[deck.id];
+                        const hasOverflow = deck.pilots.length > 4;
+                        const remainingPilots = deck.pilots.slice(4);
+                        const isHoverOpen = hoveredDeckId === deck.id && !isExpanded;
+
+                        return (
+                          <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-[11px] text-slate-400 shrink-0">
+                                Iluminadores ({deck.pilots.length}):
                               </span>
-                            ))}
-                            {deck.pilots.length > 4 && (
-                              <span className="text-[10px] text-slate-500 font-mono">
-                                +{deck.pilots.length - 4}
-                              </span>
+
+                              {!isExpanded ? (
+                                <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                                  {deck.pilots.slice(0, 4).map((p) => (
+                                    <span
+                                      key={p.id}
+                                      title={`${p.name}: ${formatRecord(p.wins, p.losses, p.draws)} (${p.matches} ${p.matches === 1 ? 'partida' : 'partidas'})`}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-semibold text-slate-300"
+                                    >
+                                      <AvatarBadge avatarId={p.avatar} name={p.name} size="sm" />
+                                      <span className="truncate max-w-[85px]">{p.name}</span>
+                                    </span>
+                                  ))}
+
+                                  {hasOverflow && (
+                                    <div
+                                      className="relative"
+                                      onMouseEnter={() => setHoveredDeckId(deck.id)}
+                                      onMouseLeave={() =>
+                                        setHoveredDeckId((curr) => (curr === deck.id ? null : curr))
+                                      }
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleDeckPilots(deck.id)}
+                                        aria-expanded={false}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 hover:border-amber-400/60 text-[11px] font-mono font-bold text-amber-300 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                                        title="Ver todos los iluminadores que han jugado este mazo"
+                                      >
+                                        <span>+{remainingPilots.length} más</span>
+                                        <ChevronDown className="w-3 h-3" />
+                                      </button>
+
+                                      {/* Quick Hover Popover (Desktop) */}
+                                      {isHoverOpen && (
+                                        <div
+                                          role="tooltip"
+                                          className="hidden sm:block absolute bottom-full right-0 mb-2 w-64 z-30 rounded-xl bg-slate-950/95 border border-amber-500/35 shadow-2xl p-3 backdrop-blur-md"
+                                        >
+                                          <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800">
+                                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                                              +{remainingPilots.length} Iluminadores más
+                                            </span>
+                                            <span className="text-[10px] text-slate-500">Clic para fijar</span>
+                                          </div>
+                                          <div className="space-y-1.5 max-h-52 overflow-y-auto">
+                                            {remainingPilots.map((p) => (
+                                              <div
+                                                key={p.id}
+                                                className="flex items-center justify-between gap-2 text-xs"
+                                              >
+                                                <div className="flex items-center gap-1.5 min-w-0">
+                                                  <AvatarBadge avatarId={p.avatar} name={p.name} size="sm" />
+                                                  <span className="font-semibold text-slate-200 truncate">
+                                                    {p.name}
+                                                  </span>
+                                                </div>
+                                                <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                                                  {formatRecord(p.wins, p.losses, p.draws)}
+                                                </span>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleDeckPilots(deck.id)}
+                                  aria-expanded={true}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-amber-300 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                                >
+                                  <span>Ver menos</span>
+                                  <ChevronUp className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+
+                            {/* Expanded Full Pilots Grid */}
+                            {isExpanded && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                                {deck.pilots.map((p) => {
+                                  const pilotWr = p.matches > 0 ? Math.round((p.wins / p.matches) * 100) : 0;
+                                  return (
+                                    <div
+                                      key={p.id}
+                                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs"
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <AvatarBadge avatarId={p.avatar} name={p.name} size="sm" />
+                                        <span className="font-semibold text-slate-200 truncate">{p.name}</span>
+                                      </div>
+                                      <div className="flex items-center gap-2 font-mono text-[11px] shrink-0">
+                                        <span className="text-slate-400">
+                                          {formatRecord(p.wins, p.losses, p.draws)}
+                                        </span>
+                                        <span
+                                          className={`font-bold ${
+                                            pilotWr >= 60
+                                              ? 'text-emerald-400'
+                                              : pilotWr >= 45
+                                              ? 'text-amber-400'
+                                              : 'text-slate-400'
+                                          }`}
+                                        >
+                                          {pilotWr}%
+                                        </span>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             )}
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   );
                 })}
