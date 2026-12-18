@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
-import { createTournament, deleteTournament, getTournaments, getUsers } from '@/lib/db';
+import { createTournament, deleteTournament, getActiveLeague, getTournaments, getUsers } from '@/lib/db';
 import { generateSwissTournament, generateTournamentBracket } from '@/lib/tournament-engine';
 import { Tournament, TournamentFormat, TournamentType } from '@/types';
 
@@ -67,6 +67,8 @@ export async function POST(req: NextRequest) {
       matches = generateTournamentBracket(tournamentId, validPlayerIds);
     }
 
+    const activeLeague = await getActiveLeague();
+
     const newTournament: Tournament = {
       id: tournamentId,
       name: name.trim(),
@@ -75,6 +77,7 @@ export async function POST(req: NextRequest) {
       format: (format as TournamentFormat) || 'porcana',
       date: date || new Date().toISOString().split('T')[0],
       status: 'active',
+      leagueId: activeLeague?.id,
       playerIds: validPlayerIds,
       matches,
       swissRoundsTotal: totalSwissRounds,

@@ -32,6 +32,27 @@ export interface User {
 export type LeagueStatus = 'draft' | 'active' | 'completed';
 export type LeagueFormat = 'core' | 'infiniti' | 'porcana';
 
+export interface ArchivedStandingEntry {
+  position: number;
+  playerId: string;
+  playerName: string;
+  username?: string;
+  avatar?: string;
+  primaryInk?: InkType;
+  secondaryInk?: InkType;
+  matchesPlayed: number;
+  matchesWon: number;
+  matchesDrawn: number;
+  matchesLost: number;
+  gamesWon: number;
+  gamesLost: number;
+  gameDiff: number;
+  gameWinRate: number;
+  matchWinRate: number;
+  points: number;
+  recentForm: ('W' | 'D' | 'L')[];
+}
+
 export interface League {
   id: string;
   name: string;
@@ -43,8 +64,15 @@ export interface League {
   pointsDraw: number;
   pointsLoss: number;
   startDate: string;
+  endDate?: string;
   playerIds: string[];
   currentRound: number;
+  championId?: string | null;
+  runnerUpId?: string | null;
+  thirdPlaceId?: string | null;
+  finalStandings?: ArchivedStandingEntry[];
+  totalMatchesCompleted?: number;
+  totalRoundsCompleted?: number;
   createdAt: string;
 }
 
@@ -147,6 +175,16 @@ export interface SwissStanding {
   buchholz: number; // Suma de puntos de rivales
 }
 
+export interface InkMetaStats {
+  ink: InkType;
+  played: number;
+  won: number;
+  lost: number;
+  drawn: number;
+  winRate: number;
+  metaShare: number;
+}
+
 export interface DeckMetaStats {
   id: string; // e.g. "Amethyst/Ruby"
   name: string; // e.g. "Amatista / Rubí"
@@ -161,15 +199,19 @@ export interface DeckMetaStats {
   leagueMatches: number;
   leagueWins: number;
   leagueLosses: number;
+  leagueDraws: number;
   tournamentMatches: number;
   tournamentWins: number;
   tournamentLosses: number;
+  tournamentDraws: number;
   pilots: {
     id: string;
     name: string;
     avatar?: string;
     matches: number;
     wins: number;
+    losses: number;
+    draws: number;
   }[];
 }
 
@@ -181,6 +223,7 @@ export interface Tournament {
   format: TournamentFormat;
   date: string;
   status: TournamentStatus;
+  leagueId?: string;
   playerIds: string[];
   matches: TournamentMatch[];
   swissRoundsTotal?: number;

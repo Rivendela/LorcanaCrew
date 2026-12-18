@@ -1,4 +1,4 @@
-import { DeckMetaStats, InkType, Match, PlayerStanding, Round, TournamentMatch, User } from '@/types';
+import { ArchivedStandingEntry, DeckMetaStats, InkMetaStats, InkType, Match, PlayerStanding, Round, TournamentMatch, User } from '@/types';
 import { LORCANA_INKS } from './constants';
 
 /**
@@ -474,94 +474,152 @@ export function calculateStandings(
 }
 
 /**
+ * Converts a live PlayerStanding list into a frozen ArchivedStandingEntry snapshot.
+ */
+export function buildArchivedStandings(standings: PlayerStanding[]): ArchivedStandingEntry[] {
+  return standings.map((s) => ({
+    position: s.position,
+    playerId: s.player.id,
+    playerName: s.player.name,
+    username: s.player.username,
+    avatar: s.player.avatar,
+    primaryInk: s.player.primaryInk,
+    secondaryInk: s.player.secondaryInk,
+    matchesPlayed: s.matchesPlayed,
+    matchesWon: s.matchesWon,
+    matchesDrawn: s.matchesDrawn,
+    matchesLost: s.matchesLost,
+    gamesWon: s.gamesWon,
+    gamesLost: s.gamesLost,
+    gameDiff: s.gameDiff,
+    gameWinRate: s.gameWinRate,
+    matchWinRate: s.matchWinRate,
+    points: s.points,
+    recentForm: [...s.recentForm],
+  }));
+}
+
+/**
+ * Helper to extract valid, deduplicated inks for a player in a match.
+ * Prioritizes match-specific recorded inks, falling back to profile inks (dual or mono).
+ */
+function resolveMatchInks(
+  recordedInks: InkType[] | [InkType, InkType] | undefined,
+  player: User | undefined
+): InkType[] {
+  const validSet = new Set<InkType>();
+
+  if (Array.isArray(recordedInks) && recordedInks.length > 0) {
+    for (const ink of recordedInks) {
+      if (ink && LORCANA_INKS[ink]) {
+        validSet.add(ink);
+      }
+    }
+  }
+
+  if (validSet.size === 0 && player) {
+    if (player.primaryInk && LORCANA_INKS[player.primaryInk]) {
+      validSet.add(player.primaryInk);
+    }
+    if (player.secondaryInk && LORCANA_INKS[player.secondaryInk]) {
+      validSet.add(player.secondaryInk);
+    }
+  }
+
+  return Array.from(validSet).sort() as InkType[];
+}
+
+/**
  * Calculates Lorcana ink meta statistics from recorded league and tournament matches.
  * Uses the exact decks played in each match, falling back to profile inks if not entered.
+ * Deduplicates mono-ink decks, excludes BYEs, and tracks wins, losses, draws, and meta share.
  */
 export function calculateMetaStats(
   matches: Match[],
   players: User[],
   tournamentMatches: TournamentMatch[] = []
-) {
-  const inkCounts: Record<InkType, { played: number; won: number }> = {
-    Amber: { played: 0, won: 0 },
-    Amethyst: { played: 0, won: 0 },
-    Emerald: { played: 0, won: 0 },
-    Ruby: { played: 0, won: 0 },
-    Sapphire: { played: 0, won: 0 },
-    Steel: { played: 0, won: 0 },
+): InkMetaStats[] {
+  const inkCounts: Record<InkType, { played: number; won: number; lost: number; drawn: number }> = {
+    Amber: { played: 0, won: 0, lost: 0, drawn: 0 },
+    Amethyst: { played: 0, won: 0, lost: 0, drawn: 0 },
+    Emerald: { played: 0, won: 0, lost: 0, drawn: 0 },
+    Ruby: { played: 0, won: 0, lost: 0, drawn: 0 },
+    Sapphire: { played: 0, won: 0, lost: 0, drawn: 0 },
+    Steel: { played: 0, won: 0, lost: 0, drawn: 0 },
   };
 
-  const completed = matches.filter((m) => m.status === 'completed' && m.player2Id);
+  let totalDecksCounted = 0;
   const playerMap = new Map<string, User>(players.map((p) => [p.id, p]));
 
-  // Process League Matches
-  completed.forEach((m) => {
-    const p1 = playerMap.get(m.player1Id);
-    const p2 = m.player2Id ? playerMap.get(m.player2Id) : null;
+  function registerInks(inks: InkType[], won: boolean, lost: boolean, drawn: boolean) {
+    if (inks.length === 0) return;
+    totalDecksCounted += 1;
+    inks.forEach((ink) => {
+      const bucket = inkCounts[ink];
+      if (!bucket) return;
+      bucket.played += 1;
+      if (won) bucket.won += 1;
+      else if (lost) bucket.lost += 1;
+      else if (drawn) bucket.drawn += 1;
+    });
+  }
 
-    const p1Inks: [InkType, InkType] | null = m.player1Inks || (p1?.primaryInk && p1?.secondaryInk ? [p1.primaryInk, p1.secondaryInk] : null);
-    const p2Inks: [InkType, InkType] | null = m.player2Inks || (p2?.primaryInk && p2?.secondaryInk ? [p2.primaryInk, p2.secondaryInk] : null);
+  // Process League Matches (exclude BYEs)
+  const completedLeague = matches.filter(
+    (m) => m.status === 'completed' && !m.isBye && Boolean(m.player1Id) && Boolean(m.player2Id)
+  );
+
+  completedLeague.forEach((m) => {
+    const p1 = playerMap.get(m.player1Id);
+    const p2 = m.player2Id ? playerMap.get(m.player2Id) : undefined;
+
+    const p1Inks = resolveMatchInks(m.player1Inks, p1);
+    const p2Inks = resolveMatchInks(m.player2Inks, p2);
 
     const p1Won = m.player1Score > m.player2Score;
     const p2Won = m.player2Score > m.player1Score;
+    const isDraw = m.player1Score === m.player2Score;
 
-    if (p1Inks) {
-      p1Inks.forEach((ink: InkType) => {
-        if (inkCounts[ink]) {
-          inkCounts[ink].played += 1;
-          if (p1Won) inkCounts[ink].won += 1;
-        }
-      });
-    }
-
-    if (p2Inks) {
-      p2Inks.forEach((ink: InkType) => {
-        if (inkCounts[ink]) {
-          inkCounts[ink].played += 1;
-          if (p2Won) inkCounts[ink].won += 1;
-        }
-      });
-    }
+    registerInks(p1Inks, p1Won, p2Won, isDraw);
+    registerInks(p2Inks, p2Won, p1Won, isDraw);
   });
 
-  // Process Tournament Matches
-  tournamentMatches
-    .filter((m) => m.status === 'completed' && m.player1Id && m.player2Id)
-    .forEach((m) => {
-      const p1 = playerMap.get(m.player1Id!);
-      const p2 = playerMap.get(m.player2Id!);
+  // Process Tournament Matches (exclude BYEs)
+  const completedTournaments = tournamentMatches.filter(
+    (m) => m.status === 'completed' && Boolean(m.player1Id) && Boolean(m.player2Id)
+  );
 
-      const p1Inks: [InkType, InkType] | null = m.player1Inks || (p1?.primaryInk && p1?.secondaryInk ? [p1.primaryInk, p1.secondaryInk] : null);
-      const p2Inks: [InkType, InkType] | null = m.player2Inks || (p2?.primaryInk && p2?.secondaryInk ? [p2.primaryInk, p2.secondaryInk] : null);
+  completedTournaments.forEach((m) => {
+    const p1 = playerMap.get(m.player1Id!);
+    const p2 = playerMap.get(m.player2Id!);
 
-      const p1Won = m.winnerId === m.player1Id || m.player1Score > m.player2Score;
-      const p2Won = m.winnerId === m.player2Id || m.player2Score > m.player1Score;
+    const p1Inks = resolveMatchInks(m.player1Inks, p1);
+    const p2Inks = resolveMatchInks(m.player2Inks, p2);
 
-      if (p1Inks) {
-        p1Inks.forEach((ink: InkType) => {
-          if (inkCounts[ink]) {
-            inkCounts[ink].played += 1;
-            if (p1Won) inkCounts[ink].won += 1;
-          }
-        });
-      }
+    const p1Won = m.winnerId === m.player1Id || (!m.winnerId && m.player1Score > m.player2Score);
+    const p2Won = m.winnerId === m.player2Id || (!m.winnerId && m.player2Score > m.player1Score);
+    const isDraw = !p1Won && !p2Won;
 
-      if (p2Inks) {
-        p2Inks.forEach((ink: InkType) => {
-          if (inkCounts[ink]) {
-            inkCounts[ink].played += 1;
-            if (p2Won) inkCounts[ink].won += 1;
-          }
-        });
-      }
+    registerInks(p1Inks, p1Won, p2Won, isDraw);
+    registerInks(p2Inks, p2Won, p1Won, isDraw);
+  });
+
+  return Object.entries(inkCounts)
+    .map(([ink, stat]) => ({
+      ink: ink as InkType,
+      played: stat.played,
+      won: stat.won,
+      lost: stat.lost,
+      drawn: stat.drawn,
+      winRate: stat.played > 0 ? Math.round((stat.won / stat.played) * 100) : 0,
+      metaShare: totalDecksCounted > 0 ? Math.round((stat.played / totalDecksCounted) * 100) : 0,
+    }))
+    .sort((a, b) => {
+      if (a.played === 0 && b.played > 0) return 1;
+      if (b.played === 0 && a.played > 0) return -1;
+      if (b.winRate !== a.winRate) return b.winRate - a.winRate;
+      return b.played - a.played;
     });
-
-  return Object.entries(inkCounts).map(([ink, stat]) => ({
-    ink: ink as InkType,
-    played: stat.played,
-    won: stat.won,
-    winRate: stat.played > 0 ? Math.round((stat.won / stat.played) * 100) : 0,
-  }));
 }
 
 /**
@@ -589,23 +647,26 @@ export function calculateDeckMetaStats(
       leagueMatches: number;
       leagueWins: number;
       leagueLosses: number;
+      leagueDraws: number;
       tournamentMatches: number;
       tournamentWins: number;
       tournamentLosses: number;
-      pilotsMap: Map<string, { id: string; name: string; avatar?: string; matches: number; wins: number }>;
+      tournamentDraws: number;
+      pilotsMap: Map<
+        string,
+        { id: string; name: string; avatar?: string; matches: number; wins: number; losses: number; draws: number }
+      >;
     }
   >();
 
   function registerDeckResult(
-    inks: [InkType, InkType] | InkType[] | null,
+    uniqueInks: InkType[],
     player: User | undefined,
     won: boolean,
     lost: boolean,
     drawn: boolean,
     isLeague: boolean
   ) {
-    if (!inks || inks.length === 0) return;
-    const uniqueInks = Array.from(new Set(inks)).sort() as InkType[];
     if (uniqueInks.length === 0) return;
 
     const primary = uniqueInks[0];
@@ -628,9 +689,11 @@ export function calculateDeckMetaStats(
         leagueMatches: 0,
         leagueWins: 0,
         leagueLosses: 0,
+        leagueDraws: 0,
         tournamentMatches: 0,
         tournamentWins: 0,
         tournamentLosses: 0,
+        tournamentDraws: 0,
         pilotsMap: new Map(),
       });
     }
@@ -638,17 +701,19 @@ export function calculateDeckMetaStats(
     const d = deckMap.get(id)!;
     d.totalMatches += 1;
     if (won) d.totalWins += 1;
-    if (lost) d.totalLosses += 1;
-    if (drawn) d.totalDraws += 1;
+    else if (lost) d.totalLosses += 1;
+    else if (drawn) d.totalDraws += 1;
 
     if (isLeague) {
       d.leagueMatches += 1;
       if (won) d.leagueWins += 1;
-      if (lost) d.leagueLosses += 1;
+      else if (lost) d.leagueLosses += 1;
+      else if (drawn) d.leagueDraws += 1;
     } else {
       d.tournamentMatches += 1;
       if (won) d.tournamentWins += 1;
-      if (lost) d.tournamentLosses += 1;
+      else if (lost) d.tournamentLosses += 1;
+      else if (drawn) d.tournamentDraws += 1;
     }
 
     if (player) {
@@ -659,24 +724,28 @@ export function calculateDeckMetaStats(
           avatar: player.avatar,
           matches: 0,
           wins: 0,
+          losses: 0,
+          draws: 0,
         });
       }
       const pilot = d.pilotsMap.get(player.id)!;
       pilot.matches += 1;
       if (won) pilot.wins += 1;
+      else if (lost) pilot.losses += 1;
+      else if (drawn) pilot.draws += 1;
     }
   }
 
-  // 1. Process Completed League Matches
-  const completedLeague = matches.filter((m) => m.status === 'completed' && m.player2Id);
+  // 1. Process Completed League Matches (exclude BYEs)
+  const completedLeague = matches.filter(
+    (m) => m.status === 'completed' && !m.isBye && Boolean(m.player1Id) && Boolean(m.player2Id)
+  );
   completedLeague.forEach((m) => {
     const p1 = playerMap.get(m.player1Id);
     const p2 = m.player2Id ? playerMap.get(m.player2Id) : undefined;
 
-    const p1Inks: [InkType, InkType] | null =
-      m.player1Inks || (p1?.primaryInk && p1?.secondaryInk ? [p1.primaryInk, p1.secondaryInk] : null);
-    const p2Inks: [InkType, InkType] | null =
-      m.player2Inks || (p2?.primaryInk && p2?.secondaryInk ? [p2.primaryInk, p2.secondaryInk] : null);
+    const p1Inks = resolveMatchInks(m.player1Inks, p1);
+    const p2Inks = resolveMatchInks(m.player2Inks, p2);
 
     const p1Won = m.player1Score > m.player2Score;
     const p2Won = m.player2Score > m.player1Score;
@@ -686,24 +755,23 @@ export function calculateDeckMetaStats(
     registerDeckResult(p2Inks, p2, p2Won, p1Won, isDraw, true);
   });
 
-  // 2. Process Completed Tournament Matches
+  // 2. Process Completed Tournament Matches (exclude BYEs)
   const completedTournaments = tournamentMatches.filter(
-    (m) => m.status === 'completed' && m.player1Id && m.player2Id
+    (m) => m.status === 'completed' && Boolean(m.player1Id) && Boolean(m.player2Id)
   );
   completedTournaments.forEach((m) => {
     const p1 = playerMap.get(m.player1Id!);
     const p2 = playerMap.get(m.player2Id!);
 
-    const p1Inks: [InkType, InkType] | null =
-      m.player1Inks || (p1?.primaryInk && p1?.secondaryInk ? [p1.primaryInk, p1.secondaryInk] : null);
-    const p2Inks: [InkType, InkType] | null =
-      m.player2Inks || (p2?.primaryInk && p2?.secondaryInk ? [p2.primaryInk, p2.secondaryInk] : null);
+    const p1Inks = resolveMatchInks(m.player1Inks, p1);
+    const p2Inks = resolveMatchInks(m.player2Inks, p2);
 
-    const p1Won = m.winnerId === m.player1Id || m.player1Score > m.player2Score;
-    const p2Won = m.winnerId === m.player2Id || m.player2Score > m.player1Score;
+    const p1Won = m.winnerId === m.player1Id || (!m.winnerId && m.player1Score > m.player2Score);
+    const p2Won = m.winnerId === m.player2Id || (!m.winnerId && m.player2Score > m.player1Score);
+    const isDraw = !p1Won && !p2Won;
 
-    registerDeckResult(p1Inks, p1, p1Won, p2Won, false, false);
-    registerDeckResult(p2Inks, p2, p2Won, p1Won, false, false);
+    registerDeckResult(p1Inks, p1, p1Won, p2Won, isDraw, false);
+    registerDeckResult(p2Inks, p2, p2Won, p1Won, isDraw, false);
   });
 
   const totalDeckPlays = Array.from(deckMap.values()).reduce((sum, d) => sum + d.totalMatches, 0);
@@ -722,10 +790,15 @@ export function calculateDeckMetaStats(
     leagueMatches: d.leagueMatches,
     leagueWins: d.leagueWins,
     leagueLosses: d.leagueLosses,
+    leagueDraws: d.leagueDraws,
     tournamentMatches: d.tournamentMatches,
     tournamentWins: d.tournamentWins,
     tournamentLosses: d.tournamentLosses,
-    pilots: Array.from(d.pilotsMap.values()).sort((a, b) => b.matches - a.matches),
+    tournamentDraws: d.tournamentDraws,
+    pilots: Array.from(d.pilotsMap.values()).sort((a, b) => {
+      if (b.matches !== a.matches) return b.matches - a.matches;
+      return b.wins - a.wins;
+    }),
   }));
 
   // Sort by Total Matches Played DESC > Win Rate DESC

@@ -2,18 +2,20 @@ import React from 'react';
 import Link from 'next/link';
 
 export const dynamic = 'force-dynamic';
-import { getActiveLeague, getMatches, getRounds, getUsers } from '@/lib/db';
+import { getActiveLeague, getAllMatches, getCompletedLeagues, getMatches, getRounds, getUsers } from '@/lib/db';
 import { calculateStandings } from '@/lib/league-engine';
-import { StandingsTable } from '@/components/StandingsTable';
+import { LeagueStandingsHub, ArchivedSeasonItem } from '@/components/LeagueStandingsHub';
 import { MatchCard } from '@/components/MatchCard';
 import { getCurrentUser } from '@/lib/auth';
-import { Trophy, Calendar, Sparkles, ChevronRight, Swords, User, Lock, Eye, Shield } from 'lucide-react';
+import { Calendar, Sparkles, ChevronRight, Swords, User, Lock, Eye, Shield } from 'lucide-react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { DualInkBadge } from '@/components/InkBadge';
 import { LORCANA_FORMATS } from '@/lib/constants';
+import { PlayerStanding, User as UserType } from '@/types';
 
 export default async function HomePage() {
   const league = await getActiveLeague();
+  const completedLeagues = await getCompletedLeagues();
   const allUsers = await getUsers();
   const players = allUsers.filter((u) => u.role === 'player');
   const session = await getCurrentUser();
@@ -21,8 +23,14 @@ export default async function HomePage() {
 
   const rounds = league ? await getRounds(league.id) : [];
   const matches = league ? await getMatches(league.id) : [];
+
+  // Only show enrolled players if an active league exists; otherwise all registered players
+  const activeLeaguePlayers = league && league.playerIds?.length > 0
+    ? players.filter((p) => league.playerIds.includes(p.id))
+    : players;
+
   const standings = calculateStandings(
-    players,
+    activeLeaguePlayers,
     matches,
     league?.pointsWin || 3,
     league?.pointsDraw || 1,
@@ -30,11 +38,70 @@ export default async function HomePage() {
     rounds
   );
 
+  // Prepare archived seasons (use frozen snapshot when available, fallback to live calculation for legacy completed leagues)
+  const allMatchesForHistory = completedLeagues.some((l) => !l.finalStandings || l.finalStandings.length === 0)
+    ? await getAllMatches()
+    : [];
+  const userById = new Map<string, UserType>(allUsers.map((u) => [u.id, u]));
+
+  const archivedSeasons: ArchivedSeasonItem[] = completedLeagues.map((archived) => {
+    if (archived.finalStandings && archived.finalStandings.length > 0) {
+      const frozenStandings: PlayerStanding[] = archived.finalStandings.map((entry) => {
+        const existingUser = userById.get(entry.playerId);
+        const syntheticPlayer: UserType = {
+          id: entry.playerId,
+          username: entry.username || existingUser?.username || entry.playerId,
+          name: entry.playerName,
+          passwordHash: '',
+          role: 'player',
+          avatar: entry.avatar || existingUser?.avatar,
+          primaryInk: entry.primaryInk || existingUser?.primaryInk,
+          secondaryInk: entry.secondaryInk || existingUser?.secondaryInk,
+          inksVisibility: 'public',
+          createdAt: existingUser?.createdAt || archived.createdAt,
+        };
+        return {
+          position: entry.position,
+          player: syntheticPlayer,
+          matchesPlayed: entry.matchesPlayed,
+          matchesWon: entry.matchesWon,
+          matchesDrawn: entry.matchesDrawn,
+          matchesLost: entry.matchesLost,
+          gamesWon: entry.gamesWon,
+          gamesLost: entry.gamesLost,
+          gameDiff: entry.gameDiff,
+          gameWinRate: entry.gameWinRate,
+          matchWinRate: entry.matchWinRate,
+          points: entry.points,
+          recentForm: entry.recentForm || [],
+        };
+      });
+      return { league: archived, standings: frozenStandings };
+    }
+
+    // Legacy fallback if a completed league didn't have a frozen snapshot
+    const legacyMatches = allMatchesForHistory.filter((m) => m.leagueId === archived.id);
+    const participantIds = new Set<string>(archived.playerIds || []);
+    legacyMatches.forEach((m) => {
+      if (m.player1Id) participantIds.add(m.player1Id);
+      if (m.player2Id) participantIds.add(m.player2Id);
+    });
+    const legacyPlayers = players.filter((p) => participantIds.has(p.id));
+    const computed = calculateStandings(
+      legacyPlayers,
+      legacyMatches,
+      archived.pointsWin || 3,
+      archived.pointsDraw || 1,
+      archived.pointsLoss || 0
+    );
+    return { league: archived, standings: computed };
+  });
+
   const currentRound = rounds.find((r) => r.isCurrent) || rounds[0];
   const currentMatches = matches.filter((m) => m.roundId === currentRound?.id);
 
   // Top 3 with actual points or matches played
-  const hasFinishedMatches = matches.some((m) => m.status === 'completed');
+  const hasFinishedMatches = standings.some((s) => s.matchesPlayed > 0);
   const top3 = hasFinishedMatches ? standings.slice(0, 3) : [];
   const playerMap = new Map(allUsers.map((u) => [u.id, u]));
 
@@ -173,110 +240,16 @@ export default async function HomePage() {
         </div>
       )}
 
-      {/* Top 3 Podium (Only if matches have been completed) */}
-      {top3.length >= 3 && (
-        <div>
-          <h2 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
-            <Trophy className="w-5 h-5 text-amber-400" />
-            <span>Podio de la Liga</span>
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* Rank 2 */}
-            <div className="order-2 md:order-1 bg-slate-900/60 border border-slate-700/60 rounded-2xl p-5 shadow-xl flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-slate-800 border border-slate-600 flex items-center justify-center font-black text-xl text-slate-200 shrink-0">
-                2º
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="font-bold text-slate-100 truncate">{top3[1].player.name}</p>
-                <div className="mt-1">
-                  <DualInkBadge
-                    primary={top3[1].player.primaryInk}
-                    secondary={top3[1].player.secondaryInk}
-                    visibility={top3[1].player.inksVisibility}
-                    isOwnerOrAdmin={currentUser?.id === top3[1].player.id || currentUser?.role === 'admin'}
-                    size="sm"
-                  />
-                </div>
-                <p className="text-xs text-slate-400 mt-2 font-mono">
-                  <strong className="text-white">{top3[1].points} pts</strong> • {top3[1].matchesWon}V - {top3[1].matchesLost}D
-                </p>
-              </div>
-            </div>
-
-            {/* Rank 1 */}
-            <div className="order-1 md:order-2 bg-gradient-to-b from-amber-500/15 to-slate-900 border-2 border-amber-500/50 rounded-2xl p-5 shadow-2xl flex items-center gap-4 md:scale-[1.02]">
-              <div className="w-14 h-14 rounded-2xl bg-amber-500/20 border border-amber-500/60 flex items-center justify-center font-black text-2xl text-amber-300 shrink-0 shadow-lg shadow-amber-500/20">
-                👑
-              </div>
-              <div className="min-w-0 flex-1">
-                <span className="text-[10px] font-bold uppercase tracking-widest text-amber-400 block mb-0.5">
-                  Líder Actual
-                </span>
-                <p className="font-extrabold text-lg text-white truncate">{top3[0].player.name}</p>
-                <div className="mt-1">
-                  <DualInkBadge
-                    primary={top3[0].player.primaryInk}
-                    secondary={top3[0].player.secondaryInk}
-                    visibility={top3[0].player.inksVisibility}
-                    isOwnerOrAdmin={currentUser?.id === top3[0].player.id || currentUser?.role === 'admin'}
-                    size="sm"
-                  />
-                </div>
-                <p className="text-xs text-slate-300 mt-2 font-mono">
-                  <strong className="text-amber-400 text-sm">{top3[0].points} pts</strong> • {top3[0].matchesWon}V - {top3[0].matchesLost}D
-                </p>
-              </div>
-            </div>
-
-            {/* Rank 3 */}
-            <div className="order-3 md:order-3 bg-slate-900/60 border border-amber-800/40 rounded-2xl p-5 shadow-xl flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-amber-950/40 border border-amber-700/50 flex items-center justify-center font-black text-xl text-amber-500 shrink-0">
-                3º
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="font-bold text-slate-100 truncate">{top3[2].player.name}</p>
-                <div className="mt-1">
-                  <DualInkBadge
-                    primary={top3[2].player.primaryInk}
-                    secondary={top3[2].player.secondaryInk}
-                    visibility={top3[2].player.inksVisibility}
-                    isOwnerOrAdmin={currentUser?.id === top3[2].player.id || currentUser?.role === 'admin'}
-                    size="sm"
-                  />
-                </div>
-                <p className="text-xs text-slate-400 mt-2 font-mono">
-                  <strong className="text-white">{top3[2].points} pts</strong> • {top3[2].matchesWon}V - {top3[2].matchesLost}D
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Main Standings Table (ALWAYS VISIBLE!) */}
-      <div>
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-4 gap-2">
-          <div>
-            <h2 className="text-xl font-bold text-white flex items-center gap-2">
-              <Trophy className="w-5 h-5 text-amber-400" />
-              <span>Tabla de Clasificación General</span>
-            </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Puntos: Victoria (3 pts), Empate (1 pt), Derrota (0 pts). Criterio de desempate: Puntos &gt; +/- Partidas Bo3 &gt; Cara a Cara.
-            </p>
-          </div>
-
-          <span className="text-xs text-slate-400 font-mono self-start sm:self-auto">
-            {players.length} Iluminadores en el Crew
-          </span>
-        </div>
-
-        <StandingsTable
-          standings={standings}
-          currentUserId={currentUser?.id}
-          currentUserRole={currentUser?.role}
-        />
-      </div>
+      {/* Standings & Season History Hub (Option A) */}
+      <LeagueStandingsHub
+        activeLeague={league}
+        standings={standings}
+        top3={top3}
+        archivedSeasons={archivedSeasons}
+        playersCount={activeLeaguePlayers.length}
+        currentUserId={currentUser?.id}
+        currentUserRole={currentUser?.role}
+      />
 
       {/* Current Round Preview (If rounds exist) */}
       {currentRound && currentMatches.length > 0 && (

@@ -1,7 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import { DatabaseSchema, InkType, League, Match, Round, Tournament, User } from '@/types';
-import { generateRoundRobinSchedule, regenerateFutureSchedule } from './league-engine';
+import {
+  buildArchivedStandings,
+  calculateStandings,
+  generateRoundRobinSchedule,
+  regenerateFutureSchedule,
+} from './league-engine';
 
 const isVercel = !!process.env.VERCEL;
 const DATA_DIR = isVercel ? path.join('/tmp', 'data') : path.join(process.cwd(), 'data');
@@ -234,7 +239,78 @@ export async function updateUser(id: string, updates: Partial<User>): Promise<Us
 
 export async function getActiveLeague(): Promise<League | undefined> {
   const db = await getDatabase();
-  return db.leagues.find((l) => l.status === 'active') || db.leagues[0];
+  return db.leagues.find((l) => l.status === 'active');
+}
+
+export async function getAllLeagues(): Promise<League[]> {
+  const db = await getDatabase();
+  return db.leagues;
+}
+
+export async function getCompletedLeagues(): Promise<League[]> {
+  const db = await getDatabase();
+  return db.leagues
+    .filter((l) => l.status === 'completed')
+    .sort((a, b) => {
+      const dateA = new Date(a.endDate || a.createdAt).getTime();
+      const dateB = new Date(b.endDate || b.createdAt).getTime();
+      return dateB - dateA;
+    });
+}
+
+export async function getAllRounds(): Promise<Round[]> {
+  const db = await getDatabase();
+  return db.rounds;
+}
+
+export async function getAllMatches(): Promise<Match[]> {
+  const db = await getDatabase();
+  return db.matches;
+}
+
+function finalizeLeagueSnapshot(db: DatabaseSchema, league: League): void {
+  const leagueRounds = db.rounds.filter((r) => r.leagueId === league.id);
+  const leagueMatches = db.matches.filter((m) => m.leagueId === league.id);
+
+  // Deactivate any active round markers
+  leagueRounds.forEach((r) => {
+    r.isCurrent = false;
+  });
+
+  // Collect all players involved in this league (enrolled + anyone who played a match in it)
+  const participantIds = new Set<string>(league.playerIds || []);
+  leagueMatches.forEach((m) => {
+    if (m.player1Id) participantIds.add(m.player1Id);
+    if (m.player2Id) participantIds.add(m.player2Id);
+  });
+
+  const leaguePlayers = db.users.filter((u) => u.role === 'player' && participantIds.has(u.id));
+
+  // Pass rounds = undefined so every completed match (and completed BYE from closed rounds) counts in the final archived table
+  const standings = calculateStandings(
+    leaguePlayers,
+    leagueMatches,
+    league.pointsWin ?? 3,
+    league.pointsDraw ?? 1,
+    league.pointsLoss ?? 0
+  );
+
+  const archivedStandings = buildArchivedStandings(standings);
+  const completedRealMatches = leagueMatches.filter(
+    (m) => m.status === 'completed' && !m.isBye && Boolean(m.player2Id)
+  ).length;
+  const completedRoundsCount = leagueRounds.filter(
+    (r) => r.status === 'completed' || leagueMatches.some((m) => m.roundId === r.id && m.status === 'completed')
+  ).length;
+
+  league.status = 'completed';
+  league.endDate = league.endDate || new Date().toISOString().split('T')[0];
+  league.finalStandings = archivedStandings;
+  league.championId = archivedStandings[0]?.playerId ?? null;
+  league.runnerUpId = archivedStandings[1]?.playerId ?? null;
+  league.thirdPlaceId = archivedStandings[2]?.playerId ?? null;
+  league.totalMatchesCompleted = completedRealMatches;
+  league.totalRoundsCompleted = completedRoundsCount;
 }
 
 export async function getRounds(leagueId: string): Promise<Round[]> {
@@ -346,9 +422,11 @@ export async function createNewLeague(
     createdAt: new Date().toISOString(),
   };
 
-  // Archive any currently active leagues
+  // Archive any currently active leagues with a full frozen snapshot
   db.leagues.forEach((l) => {
-    if (l.status === 'active') l.status = 'completed';
+    if (l.status === 'active') {
+      finalizeLeagueSnapshot(db, l);
+    }
   });
 
   db.leagues.push(newLeague);
@@ -447,11 +525,46 @@ export async function closeRound(leagueId: string, roundId: string): Promise<Rou
   return round;
 }
 
+export async function archiveLeague(leagueId?: string): Promise<League | null> {
+  const db = await getDatabase();
+  const target = leagueId
+    ? db.leagues.find((l) => l.id === leagueId)
+    : db.leagues.find((l) => l.status === 'active');
+
+  if (!target) return null;
+
+  finalizeLeagueSnapshot(db, target);
+  await saveDatabase(db);
+  await createBackup(`Archivo Temporada: ${target.seasonName}`);
+  return target;
+}
+
+export async function deleteArchivedLeague(leagueId: string): Promise<boolean> {
+  const db = await getDatabase();
+  const target = db.leagues.find((l) => l.id === leagueId && l.status === 'completed');
+  if (!target) return false;
+
+  db.leagues = db.leagues.filter((l) => l.id !== leagueId);
+  db.rounds = db.rounds.filter((r) => r.leagueId !== leagueId);
+  db.matches = db.matches.filter((m) => m.leagueId !== leagueId);
+  await saveDatabase(db);
+  return true;
+}
+
 export async function resetCurrentLeague(): Promise<boolean> {
   const db = await getDatabase();
-  db.leagues = [];
-  db.rounds = [];
-  db.matches = [];
+  const activeLeagueIds = new Set(
+    db.leagues.filter((l) => l.status === 'active').map((l) => l.id)
+  );
+
+  if (activeLeagueIds.size === 0) {
+    return true;
+  }
+
+  // Only remove the active league and its rounds/matches; preserve all archived seasons!
+  db.leagues = db.leagues.filter((l) => !activeLeagueIds.has(l.id));
+  db.rounds = db.rounds.filter((r) => !activeLeagueIds.has(r.leagueId));
+  db.matches = db.matches.filter((m) => !activeLeagueIds.has(m.leagueId));
   await saveDatabase(db);
   return true;
 }

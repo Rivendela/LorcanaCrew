@@ -33,6 +33,7 @@ import {
   FileJson,
   FileCheck,
   AlertTriangle,
+  Archive,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -43,6 +44,7 @@ import { calculateDefaultSwissRounds } from '@/lib/tournament-engine';
 
 interface AdminClientProps {
   league?: League;
+  archivedLeagues?: League[];
   players: User[];
   allUsers?: User[];
   rounds: Round[];
@@ -53,6 +55,7 @@ interface AdminClientProps {
 
 export function AdminClient({
   league,
+  archivedLeagues = [],
   players,
   allUsers,
   rounds,
@@ -241,9 +244,11 @@ export function AdminClient({
     }
   };
 
-  // 2. Reset League
+  // 2. Reset Active League Only (preserves archived seasons)
   const handleResetLeague = async () => {
-    const confirmText = prompt('Escribe "RESET" para confirmar el reseteo completo de la liga (no se borrarán los jugadores):');
+    const confirmText = prompt(
+      'Escribe "RESET" para reiniciar a 0 SOLO la liga activa en curso (las temporadas ya archivadas en el historial y los jugadores NO se borrarán):'
+    );
     if (confirmText !== 'RESET') return;
 
     setLoading(true);
@@ -254,9 +259,71 @@ export function AdminClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      setMessage({ type: 'success', text: 'La liga ha sido reseteada a 0.' });
+      setMessage({ type: 'success', text: 'La liga activa ha sido reseteada a 0. El historial de temporadas pasadas sigue intacto.' });
       router.refresh();
       setActiveTab('league');
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err.message });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 2.1 Close & Archive Current Season (freezes final standings & podium)
+  const handleArchiveLeague = async () => {
+    if (!league) return;
+    const ok = confirm(
+      `¿Cerrar y archivar la temporada "${league.seasonName}"?\n\n` +
+        `• Se congelará la tabla de clasificación final, el podio y el campeón en el Historial de Temporadas.\n` +
+        `• Se creará un backup automático de fin de temporada.\n` +
+        `• La liga quedará lista para que puedas crear el siguiente Set.`
+    );
+    if (!ok) return;
+
+    setLoading(true);
+    setMessage(null);
+
+    try {
+      const res = await fetch('/api/admin/league/archive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ leagueId: league.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+
+      setMessage({ type: 'success', text: data.message });
+      router.refresh();
+      setActiveTab('league');
+    } catch (err: any) {
+      setMessage({ type: 'error', text: err.message || 'Error al archivar la temporada' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 2.2 Delete an Archived Season (e.g. a test season)
+  const handleDeleteArchivedLeague = async (archived: League) => {
+    if (
+      !confirm(
+        `¿Eliminar permanentemente la temporada archivada "${archived.seasonName}" del historial? También se borrarán sus partidos del Meta histórico.`
+      )
+    ) {
+      return;
+    }
+
+    setLoading(true);
+    setMessage(null);
+
+    try {
+      const res = await fetch(`/api/admin/league/archive?leagueId=${encodeURIComponent(archived.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+
+      setMessage({ type: 'success', text: data.message });
+      router.refresh();
     } catch (err: any) {
       setMessage({ type: 'error', text: err.message });
     } finally {
@@ -1551,13 +1618,25 @@ return (
                 <h3 className="text-lg font-bold text-white">{league.name}</h3>
                 <p className="text-xs text-slate-400">{league.seasonName} • {league.playerIds.length} jugadores inscritos</p>
               </div>
-              <button
-                onClick={handleResetLeague}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-rose-400 bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 transition-colors flex items-center gap-2"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>Resetear Liga a 0</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={handleArchiveLeague}
+                  disabled={loading}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-amber-200 transition-all shadow-md shadow-amber-500/20 flex items-center gap-2 disabled:opacity-40"
+                >
+                  <Archive className="w-4 h-4" />
+                  <span>Cerrar y Archivar Temporada</span>
+                </button>
+                <button
+                  onClick={handleResetLeague}
+                  disabled={loading}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-rose-400 bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 transition-colors flex items-center gap-2 disabled:opacity-40"
+                  title="Borra solo la temporada actual (las temporadas archivadas se mantienen intactas)"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Resetear Liga Actual</span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-center">
@@ -1831,6 +1910,80 @@ return (
               <span>{loading ? 'Generando Cruces...' : 'Generar Cruces y Comenzar Temporada'}</span>
             </button>
           </form>
+        </div>
+
+        {/* Archived Seasons History Management */}
+        <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <Archive className="w-4 h-4 text-amber-400" />
+                <span>Historial de Temporadas Archivadas ({archivedLeagues.length})</span>
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Todas las temporadas cerradas conservan su tabla de clasificación final congelada en la pantalla principal y sus partidas en el Meta histórico.
+              </p>
+            </div>
+          </div>
+
+          {archivedLeagues.length === 0 ? (
+            <div className="p-6 text-center rounded-xl bg-slate-950/60 border border-dashed border-slate-800 text-xs text-slate-400">
+              Todavía no hay temporadas archivadas. Cuando termine el Set actual, pulsa en <strong className="text-amber-300">"Cerrar y Archivar Temporada"</strong> para guardarla aquí.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 overflow-hidden bg-slate-950/40">
+              {archivedLeagues.map((archived) => {
+                const champion = archived.finalStandings?.[0];
+                const runnerUp = archived.finalStandings?.[1];
+                const fmt = LORCANA_FORMATS[archived.format] || LORCANA_FORMATS.porcana;
+
+                return (
+                  <div
+                    key={archived.id}
+                    className="p-4 flex items-center justify-between flex-wrap gap-3 hover:bg-slate-900/50 transition-colors"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-white text-sm">{archived.seasonName}</span>
+                        <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${fmt.badgeClass}`}>
+                          {fmt.label}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 font-mono">
+                        {archived.startDate} → {archived.endDate || 'Cerrada'} • {archived.playerIds?.length || archived.finalStandings?.length || 0} jugadores • {archived.totalMatchesCompleted ?? 0} partidos Bo3
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      {champion && (
+                        <div className="text-right text-xs">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
+                            <Crown className="w-3.5 h-3.5" />
+                            <span>{champion.playerName} ({champion.points} pts)</span>
+                          </span>
+                          {runnerUp && (
+                            <span className="hidden sm:inline-block ml-2 text-slate-400">
+                              🥈 {runnerUp.playerName}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteArchivedLeague(archived)}
+                        disabled={loading}
+                        className="p-2 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                        title="Eliminar esta temporada archivada"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     )}

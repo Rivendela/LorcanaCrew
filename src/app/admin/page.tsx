@@ -1,6 +1,6 @@
 import React from 'react';
 import { getCurrentUser } from '@/lib/auth';
-import { getActiveLeague, getMatches, getRounds, getTournaments, getUsers } from '@/lib/db';
+import { getActiveLeague, getCompletedLeagues, getMatches, getRounds, getTournaments, getUsers } from '@/lib/db';
 import { AdminClient } from './AdminClient';
 import Link from 'next/link';
 import { ShieldAlert } from 'lucide-react';
@@ -29,6 +29,7 @@ export default async function AdminPage() {
   }
 
   const league = await getActiveLeague();
+  const archivedLeagues = await getCompletedLeagues();
   const allUsers = await getUsers();
   const players = allUsers.filter((u) => u.role === 'player');
   const rounds = league ? await getRounds(league.id) : [];
@@ -38,6 +39,7 @@ export default async function AdminPage() {
   return (
     <AdminClient
       league={league}
+      archivedLeagues={archivedLeagues}
       players={players}
       allUsers={allUsers}
       rounds={rounds}

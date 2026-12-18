@@ -1,18 +1,26 @@
 import React from 'react';
-import { getActiveLeague, getMatches, getTournaments, getUsers } from '@/lib/db';
+import { getActiveLeague, getAllLeagues, getAllMatches, getTournaments, getUsers } from '@/lib/db';
 import { MetaStatsView } from '@/components/MetaStatsView';
 import { BarChart3 } from 'lucide-react';
-import Link from 'next/link';
 
 export const dynamic = 'force-dynamic';
 
 export default async function MetaPage() {
-  const league = await getActiveLeague();
+  const activeLeague = await getActiveLeague();
+  const allLeagues = await getAllLeagues();
   const allUsers = await getUsers();
   const players = allUsers.filter((u) => u.role === 'player');
-  const matches = league ? await getMatches(league.id) : [];
+  const allLeagueMatches = await getAllMatches();
   const tournaments = await getTournaments();
-  const tournamentMatches = tournaments.flatMap((t) => t.matches);
+
+  // Order leagues: active first, then completed from most recent to oldest
+  const sortedLeagues = [...allLeagues].sort((a, b) => {
+    if (a.status === 'active' && b.status !== 'active') return -1;
+    if (b.status === 'active' && a.status !== 'active') return 1;
+    const dateA = new Date(a.endDate || a.createdAt).getTime();
+    const dateB = new Date(b.endDate || b.createdAt).getTime();
+    return dateB - dateA;
+  });
 
   return (
     <div className="space-y-8">
@@ -25,16 +33,18 @@ export default async function MetaPage() {
           <div>
             <h1 className="text-2xl font-bold text-white">Meta y Estadísticas de Tintas</h1>
             <p className="text-xs text-slate-400">
-              Análisis del rendimiento de cada color en las partidas Bo3 de liga y torneos
+              Análisis del rendimiento de cada mazo y color en partidas Bo3 de liga y torneos, filtrable por temporada
             </p>
           </div>
         </div>
       </div>
 
       <MetaStatsView
-        matches={matches}
+        leagues={sortedLeagues}
+        activeLeagueId={activeLeague?.id}
+        matches={allLeagueMatches}
         players={players}
-        tournamentMatches={tournamentMatches}
+        tournaments={tournaments}
       />
     </div>
   );
